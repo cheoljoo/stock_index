@@ -22,9 +22,8 @@ KRX는 자동화 수단을 통한 비정상 대량 조회가 감지되면 해당
 (기록 위치: `~/market-data-hub/data/krx/`).
 
 4. **차단 감지 시 즉시 중단**: KRX가 JSON 대신 HTML 에러 페이지를 주거나 403/429를 주면
-   차단으로 보고 `data/krx_block.json`에 기록한다(25시간). 이후 모든 호출은 네트워크 없이
-   캐시만 돌려주고, 프로세스를 새로 띄워도 기록이 남아 있는 동안은 KRX에 접속하지 않는다.
-   차단이 풀린 게 확실하면 그 파일을 삭제하면 된다.
+   차단으로 보고 공용 관문에 기록한다. 대기 시간(1시간 → 6시간 → 25시간) 동안은 네트워크 없이
+   캐시만 돌려주고, 지나면 자동으로 다시 시도한다. 손으로 지울 것은 없다.
 
 공개 함수들은 예외를 던지지 않고 실패 시 빈 DataFrame(또는 캐시된 값)을 돌려준다.
 호출하는 쪽은 `stop_reason()`으로 "지금 KRX를 쓸 수 없는 이유"를 확인할 수 있다.
@@ -45,7 +44,6 @@ from stockindex.providers import krx_openapi
 from stockindex.storage import hub as _hub
 
 _ROOT = Path(__file__).resolve().parents[3]
-BLOCK_HOURS = 25
 
 
 class KRXStop(Exception):
