@@ -49,6 +49,27 @@ def test_krx_block_is_shown_in_subject_and_title():
     assert "KRX 차단" not in report._subject({**ctx, "krx_blocked": False})
 
 
+def test_environment_items_in_mail(monkeypatch):
+    from stockindex.notify import sysinfo
+
+    monkeypatch.setenv("STOCK_INDEX_ROLE", "service")
+    items = dict(sysinfo.collect("http://localhost/x", [], backup_dir=report._ROOT / "no-such-dir"))
+    assert list(items) == ["시스템", "역할", "IP 주소", "접속 주소의 IP", "작업 폴더(cwd)", "git (소스)",
+                           "git (DB 백업)", "실행 계정(id)", "프로세스"]
+    assert items["역할"][0].startswith("service") and items["git (DB 백업)"] == [sysinfo.UNKNOWN]
+    assert sysinfo.clean_url("https://tok@github.com/a/b.git") == "https://github.com/a/b.git"
+    ctx = dict(ok=True, now="n", host="h", elapsed_min=1.0, indicators=[], alerts=[], flow=None, own=None,
+               problems=[], krx_calls=0, openapi_calls=0, krx_stop=None, head="abc", commits=[], dirty=[],
+               site_url="", environment=list(items.items()))
+    assert "실행 환경" in report.render_html(ctx)
+    # 계정 이름은 실행 환경 칸에서만 보이고, 비밀번호는 거기서도 가린다
+    monkeypatch.setenv("SOME_ID", "account-name")
+    monkeypatch.setenv("SOME_PW", "pass-word-1")
+    html = report.render_html({**ctx, "head": "account-name",
+                               "environment": [("프로세스", ["account-name pass-word-1"])]})
+    assert "account-name ***" in html and "현재 *** ·" in html and "pass-word-1" not in html
+
+
 def test_report_is_built_without_hub(monkeypatch):
     def broken(*args, **kwargs):
         raise RuntimeError("market-data-hub 가 필요합니다")

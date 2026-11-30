@@ -93,6 +93,7 @@ class ReportConfig(BaseModel):
     """`run_daily.py` 실행 결과 메일(`notify/report.py`). 로그가 첨부되므로 수신자는 본인만 두는 것을 권장."""
     enabled: bool = True
     to: list[str] = []
+    service_hostnames: list[str] = []   # 이 이름의 컴퓨터는 메일에 서비스 서버로, 나머지는 개발 서버로 적는다
 
 
 class Settings(BaseModel):

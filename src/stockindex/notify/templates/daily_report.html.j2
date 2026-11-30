@@ -18,6 +18,8 @@
   .up { color:#c62828; } .down { color:#1565c0; }
   .ok { color:#1a7f37; } .bad { color:#cf222e; }
   .badge { background:#fff3c4; color:#6b4e00; border-radius:4px; padding:0 4px; font-size:11px; }
+  .env td { text-align:left; vertical-align:top; word-break:break-all; }
+  .env td:first-child { white-space:nowrap; word-break:normal; }
   pre { white-space:pre-wrap; word-break:break-all; background:#f4f5f7; padding:8px; border-radius:6px; font-size:12px; margin:0; }
   a { color:#0969da; }
   @media (prefers-color-scheme: dark) {
@@ -102,6 +104,16 @@
     {% if commits %}<pre>{{ commits|join('\n') }}</pre>{% endif %}
     {% if dirty %}<div class="muted">커밋하지 않은 변경 (cron 은 작업 디렉터리를 그대로 실행)</div><pre>{{ dirty|join('\n') }}</pre>{% endif %}
   </div>
+  {% if environment %}
+  <!--env-->
+  <div class="card">
+    <h2>실행 환경</h2>
+    <table class="env">
+      {% for name, lines in environment %}<tr><td>{{ name }}</td><td>{% for line in lines %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td></tr>{% endfor %}
+    </table>
+  </div>
+  <!--/env-->
+  {% endif %}
   <div class="muted">전체 실행 로그는 첨부 파일을 보세요.</div>
 </div>
 </body>

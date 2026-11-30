@@ -31,3 +31,5 @@ screener:
 report:
   enabled: true
   to: ["cheoljoo@gmail.com"]
+  # 메일 "실행 환경"의 역할 판단: 여기 있는 컴퓨터는 service, 없으면 dev (환경변수 STOCK_INDEX_ROLE 이 우선)
+  service_hostnames: ["ideapad-700-15ISK"]

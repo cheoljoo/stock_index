@@ -166,6 +166,8 @@ cp .env.example .env   # API 키 설정
 
 `run_daily.py`는 실행이 끝나면(실패해도) `config/settings.yaml`의 `report.to`로 HTML 요약 메일을 보내고 이번 실행 로그를 첨부합니다. 지표 등락, 스크리너의 신규·이탈 종목, 오늘 알림, 커밋 변경을 담으며 다크/라이트 테마를 따릅니다. **메일은 이 한 통만 보냅니다** — 임계치 알림·수급 스크리너 개별 메일은 `report.enabled: false`(또는 `report.to` 비움)일 때만 나갑니다. `.env`의 비밀값은 `***`로 가립니다.
 
+본문 맨 아래 **실행 환경** 칸에는 컴퓨터 이름·OS·Python, 역할(service/dev)과 판단 근거, 루프백을 뺀 모든 IP, 대시보드 주소 이름의 IP, 작업 폴더, 소스와 DB 백업(market-data-hub)의 git(브랜치·커밋·태그·원격·커밋하지 않은 수정 수), 실행 계정(id), 프로세스를 적습니다 (`notify/sysinfo.py`). 외부 서비스에는 묻지 않습니다. 이 칸에서는 계정 이름은 그대로 보이고 비밀번호·키·토큰만 가립니다. 역할은 환경변수 `STOCK_INDEX_ROLE`, 없으면 `config/settings.yaml`의 `report.service_hostnames`로 정합니다.
+
 제목의 "성공/실패" 뒤에 상황이 덧붙습니다.
 
 | 표시 | 뜻 |

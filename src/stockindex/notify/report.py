@@ -28,12 +28,15 @@ from stockindex.config.loader import load_indicators, load_settings
 from stockindex.core import foreign_flow
 from stockindex.core.collector import load_all_series
 from stockindex.storage import hub as _hub
-from stockindex.notify import mailer
+from stockindex.notify import mailer, sysinfo
 from stockindex.providers import krx_openapi, krx_provider
 
 _ROOT = Path(__file__).resolve().parents[3]
 _TMPL_DIR = Path(__file__).parent / "templates"
 _SECRET_NAME = re.compile(r"PASS|PW|KEY|TOKEN|SECRET|_ID$|USERNAME|SENDER")
+# "실행 환경" 칸에서는 계정 이름은 보여 주고(요청한 항목이다) 비밀번호·키·토큰만 가린다.
+_CREDENTIAL_NAME = re.compile(r"PASS|PW|KEY|TOKEN|SECRET")
+_ENV_CARD = re.compile(r"(<!--env-->.*?<!--/env-->)", re.S)
 _PROBLEM = re.compile(r"⚠|⛔|Traceback|Error|ERROR|실패|FAIL|empty \(no data|not set")
 
 
@@ -42,9 +45,9 @@ _PROBLEM = re.compile(r"⚠|⛔|Traceback|Error|ERROR|실패|FAIL|empty \(no dat
 _IGNORED = ("[mailer] SMTP password env", "[mailer] Would send to")
 
 
-def mask_secrets(text: str) -> str:
+def mask_secrets(text: str, names: re.Pattern = _SECRET_NAME) -> str:
     """이름이 비밀번호·키·토큰·계정으로 보이는 환경변수의 값을 가린다."""
-    values = {v for k, v in os.environ.items() if _SECRET_NAME.search(k) and len(v) >= 4}
+    values = {v for k, v in os.environ.items() if names.search(k) and len(v) >= 4}
     for v in sorted(values, key=len, reverse=True):
         text = text.replace(v, "***")
     return text
@@ -196,6 +199,8 @@ def build_context(log_text: str, ok: bool, elapsed: float | None) -> dict:
     foreign = _safe(errors, "외국인 매매 시작점", lambda: _foreign_flow(settings.screener.foreign_start_days), None)
     krx_stop = _safe(errors, "KRX 상태", lambda: krx_provider.stop_reason()
                      or (None if krx_openapi.available() else "Open API 사용 불가"), None)
+    environment = _safe(errors, "실행 환경",
+                        lambda: sysinfo.collect(settings.site_url, settings.report.service_hostnames), [])
     return {
         "ok": ok,
         "now": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -218,12 +223,15 @@ def build_context(log_text: str, ok: bool, elapsed: float | None) -> dict:
         "commits": commits.splitlines()[:15],
         "dirty": [ln for ln in _git("status", "--porcelain").splitlines()][:15],
         "site_url": settings.site_url,
+        "environment": environment,
     }
 
 
 def render_html(ctx: dict) -> str:
     env = Environment(loader=FileSystemLoader(str(_TMPL_DIR)), autoescape=True)
-    return mask_secrets(env.get_template("daily_report.html.j2").render(**ctx))
+    parts = _ENV_CARD.split(env.get_template("daily_report.html.j2").render(**ctx))
+    # split 의 홀수 번째 조각이 실행 환경 칸이다
+    return "".join(mask_secrets(p, _CREDENTIAL_NAME if i % 2 else _SECRET_NAME) for i, p in enumerate(parts))
 
 
 def _save_state(ctx: dict) -> None:
