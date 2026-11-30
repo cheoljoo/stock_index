@@ -5,7 +5,7 @@ flowchart LR
     A[registry.build_registry] -->|key -> config, provider| B(collect_all)
     B -->|provider.fetch symbol,start,end| C[각 Provider]
     C -->|pd.Series| B
-    B -->|save_series| D[(Parquet: data/series/*.parquet)]
+    B -->|save_series| D[(공용 DB: market-data-hub)]
     B -->|upsert_indicator_meta| E[(SQLite: indicators 테이블)]
 ```
 """

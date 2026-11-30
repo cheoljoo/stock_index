@@ -8,7 +8,8 @@ recipients:
 #   급등/급락  : window=1 (단기 충격)
 #   강세장/약세장 : window=60 (중기 추세, 주가·ETF·코인·원자재)
 #   환율 강세/약세 : window=60, 기준 ±10%
-#   금리 급등/급락 : window=30, pct_change 기준 (절대값 변동이 작아 % 사용)
+#   금리 급등/급락 : pct_change 기준 (절대값 변동이 작아 % 사용)
+# window 는 "관측 개수"다. 일별 지표는 30(≈30거래일), 월별 지표는 1(=1개월)로 둔다
 # notify 없으면 메일 미발송 (DB 기록만 됨)
 # ──────────────────────────────────────────────────────────────────────
 
@@ -284,7 +285,7 @@ thresholds:
       condition: { op: "pct_change", value: -10.0, window: 60 }
       notify: [default, risk_team]
 
-  # ── 금리 (급등/급락 = 30일 기준 % 변화, 강세/약세장 개념 없음) ──────
+  # ── 금리 (급등/급락 = 약 1개월 % 변화, 강세/약세장 개념 없음) ──────
 
   us_10y_rate:
     - level: "고금리"
@@ -316,10 +317,10 @@ thresholds:
       condition: { op: ">=", value: 5.0 }
       notify: default
     - level: "급등"
-      condition: { op: "pct_change", value: 10.0,  window: 30 }
+      condition: { op: "pct_change", value: 10.0,  window: 1 }
       notify: [default, risk_team]
     - level: "급락"
-      condition: { op: "pct_change", value: -10.0, window: 30 }
+      condition: { op: "pct_change", value: -10.0, window: 1 }
       notify: [default, risk_team]
 
   jp_10y_rate:
@@ -327,10 +328,10 @@ thresholds:
       condition: { op: ">=", value: 1.5 }
       notify: default
     - level: "급등"
-      condition: { op: "pct_change", value: 20.0,  window: 30 }
+      condition: { op: "pct_change", value: 20.0,  window: 1 }
       notify: [default, risk_team]
     - level: "급락"
-      condition: { op: "pct_change", value: -20.0, window: 30 }
+      condition: { op: "pct_change", value: -20.0, window: 1 }
       notify: [default, risk_team]
 
   eu_10y_rate:
@@ -338,10 +339,10 @@ thresholds:
       condition: { op: ">=", value: 3.5 }
       notify: default
     - level: "급등"
-      condition: { op: "pct_change", value: 15.0,  window: 30 }
+      condition: { op: "pct_change", value: 15.0,  window: 1 }
       notify: [default, risk_team]
     - level: "급락"
-      condition: { op: "pct_change", value: -15.0, window: 30 }
+      condition: { op: "pct_change", value: -15.0, window: 1 }
       notify: [default, risk_team]
 
   kr_base_rate:
@@ -349,10 +350,10 @@ thresholds:
       condition: { op: ">=", value: 3.5 }
       notify: default
     - level: "급등"
-      condition: { op: "pct_change", value: 10.0,  window: 30 }
+      condition: { op: "pct_change", value: 10.0,  window: 1 }
       notify: [default, risk_team]
     - level: "급락"
-      condition: { op: "pct_change", value: -10.0, window: 30 }
+      condition: { op: "pct_change", value: -10.0, window: 1 }
       notify: [default, risk_team]
 
   # ── 거시지표 ─────────────────────────────────────────────────────────
@@ -371,7 +372,7 @@ thresholds:
 
   us_unemployment:
     - level: "급등"
-      condition: { op: "pct_change", value: 20.0,  window: 30 }
+      condition: { op: "pct_change", value: 20.0,  window: 1 }
       notify: [default, risk_team]
     - level: "고실업"
       condition: { op: ">=", value: 6.0 }

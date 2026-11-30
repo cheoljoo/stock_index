@@ -1,12 +1,13 @@
 """KRX Open API 경로 테스트 — 네트워크 호출은 가짜로 대체한다."""
+import json
 from datetime import date, timedelta
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
 from stockindex.providers import krx_openapi as oa
 from stockindex.providers import krx_provider as krx
+from stockindex.storage import hub as H
 
 
 @pytest.fixture(autouse=True)
@@ -14,9 +15,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("KRX_CACHE_DIR", str(tmp_path / "krx_cache"))
     monkeypatch.setenv("KRX_OPENAPI_KEY", "test-key")
     monkeypatch.setenv("KRX_OPENAPI_MIN_INTERVAL", "0")
-    monkeypatch.setattr(oa, "_stop", None)
     monkeypatch.setattr(oa, "_days", {})
-    monkeypatch.setattr(oa, "_empty_seen", {})
 
 
 def _row(code, close, diff):
@@ -34,14 +33,15 @@ def _weekdays(n):
 
 
 def _fake_get(monkeypatch, by_date, status=200):
+    """hub 의 Open API 호출을 가짜로 바꾸고 (서비스, 날짜) 호출 기록을 돌려준다."""
     calls = []
 
-    def get(url, params, headers, timeout):
-        calls.append((url.rsplit("/", 1)[-1], params["basDd"]))
-        return SimpleNamespace(status_code=status,
-                               json=lambda: {"OutBlock_1": by_date.get(params["basDd"], [])})
+    def get(url, key):
+        path, day = url.rsplit("/", 1)[-1].split("?basDd=")
+        calls.append((path, day))
+        return status, json.dumps({"OutBlock_1": by_date.get(day, [])}).encode()
 
-    monkeypatch.setattr(oa.requests, "get", get)
+    monkeypatch.setattr(H.krx(), "_get", get)
     return calls
 
 
@@ -90,8 +90,8 @@ def test_no_key_means_no_calls(monkeypatch):
 
 
 def test_names(monkeypatch):
-    def get(url, params, headers, timeout):
-        return SimpleNamespace(status_code=200, json=lambda: {"OutBlock_1": [
-            {"ISU_SRT_CD": "005930", "ISU_ABBRV": "삼성전자"}]})
-    monkeypatch.setattr(oa.requests, "get", get)
+    def get(url, key):
+        return 200, json.dumps({"OutBlock_1": [{"ISU_SRT_CD": "005930", "ISU_ABBRV": "삼성전자"}]}).encode()
+
+    monkeypatch.setattr(H.krx(), "_get", get)
     assert krx.get_stock_name("005930") == "삼성전자"

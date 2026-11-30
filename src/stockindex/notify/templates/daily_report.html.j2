@@ -36,7 +36,7 @@
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>stock_index 일일 수집 <span class="{{ 'ok' if ok else 'bad' }}">{{ '성공' if ok else '실패' }}</span></h1>
+    <h1>stock_index 일일 수집 <span class="{{ 'ok' if ok else 'bad' }}">{{ '성공' if ok else '실패' }}</span>{% if krx_blocked %} · <span class="bad">KRX 차단</span>{% endif %}</h1>
     <div class="muted">{{ now }} · {{ host }}{% if elapsed_min is not none %} · {{ elapsed_min }}분 소요{% endif %}</div>
     <div class="muted">KRX 호출 {{ krx_calls }}회 · Open API {{ openapi_calls }}회{% if krx_stop %} · <span class="bad">{{ krx_stop }}</span>{% endif %}</div>
     {% if site_url %}<div><a href="{{ site_url }}">대시보드 열기</a></div>{% endif %}

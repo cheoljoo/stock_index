@@ -20,7 +20,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("KRX_PW", "y")
     monkeypatch.setenv("KRX_MIN_INTERVAL", "0")
     monkeypatch.setattr(krx, "_stop", None)
-    monkeypatch.setattr(krx, "_last_call", 0.0)
+    (tmp_path / "krx-gate").mkdir()
 
 
 def _ohlcv(s: str, e: str) -> pd.DataFrame:
@@ -95,7 +95,7 @@ def test_block_detected_stops_all_further_calls_and_persists(monkeypatch, tmp_pa
     end = date.today() - timedelta(days=5)
     assert krx.get_price_volume("005930", end - timedelta(days=5), end).empty
     assert krx.stop_reason() and "차단" in krx.stop_reason()
-    assert (tmp_path / "krx_block.json").exists()
+    assert (tmp_path / "krx-gate" / "block.json").exists()
     n = len(fake.calls)
     krx.get_price_volume("000660", end - timedelta(days=5), end)
     krx.get_investor_trading("000660", end - timedelta(days=5), end)
@@ -105,7 +105,7 @@ def test_block_detected_stops_all_further_calls_and_persists(monkeypatch, tmp_pa
 
 
 def test_block_file_expires(monkeypatch, tmp_path):
-    (tmp_path / "krx_block.json").write_text(json.dumps(
+    (tmp_path / "krx-gate" / "block.json").write_text(json.dumps(
         {"blocked_until": (pd.Timestamp.now() - pd.Timedelta(hours=1)).isoformat(), "reason": "old"}))
     assert krx.stop_reason() is None
 

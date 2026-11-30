@@ -10,29 +10,25 @@
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 import pandas as pd
+
+from stockindex.storage import hub as _hub
 
 COMMON, PREFERRED = "005930.KS", "005935.KS"
 NAMES = {"c": "삼성전자(보통주)", "p": "삼성전자우"}
 STRATEGIES = {"basic": "기본전략", "reverse": "반대전략", "hold_c": "보통주 보유", "hold_p": "우선주 보유"}
 CAPITAL = 100_000_000
-_CACHE = Path(__file__).resolve().parents[3] / "data" / "samsung" / "prices.parquet"
 _COLS = ["c_open", "c_close", "c_div", "p_open", "p_close", "p_div"]
 
 
 def _download(ticker: str, prefix: str) -> pd.DataFrame:
-    import yfinance as yf
-
-    h = yf.Ticker(ticker).history(period="max", auto_adjust=False)
-    missing = {"Open", "Close", "Volume", "Dividends"} - set(h.columns)
-    if h.empty or missing:
-        raise ValueError(f"{ticker} 응답 형식이 다릅니다 (없는 열: {missing or '전체'})")
-    h.index = pd.to_datetime(h.index.date)
-    # 거래가 없는 날(휴장일이 섞여 옴)은 빼되, 배당락일은 남긴다
-    h = h[(h["Volume"] > 0) | (h["Dividends"] > 0)]
-    return h[["Open", "Close", "Dividends"]].set_axis([f"{prefix}_open", f"{prefix}_close", f"{prefix}_div"], axis=1)
+    """전 기간 시가·종가(액면분할만 반영)·배당. 받는 일은 hub(`yahoo_history`)가 한다."""
+    found = _hub.request("yahoo_history", ticker, kind="price")
+    rows = [(r["date"], r.get("open"), r.get("close"), r.get("dividend", 0.0)) for r in found.rows]
+    if not rows or any(o is None or c is None for _, o, c, _ in rows):
+        raise ValueError(f"{ticker} 응답 형식이 다릅니다 (시가·종가 없음)")
+    return pd.DataFrame([r[1:] for r in rows], index=pd.to_datetime([r[0] for r in rows]),
+                        columns=[f"{prefix}_open", f"{prefix}_close", f"{prefix}_div"])
 
 
 def refresh() -> pd.DataFrame:
@@ -47,17 +43,22 @@ def refresh() -> pd.DataFrame:
         moved = (df.loc[common, ["c_close", "p_close"]] / old.loc[common, ["c_close", "p_close"]] - 1).abs() > 0.01
         if moved.any(axis=1).sum() > 5:
             raise ValueError(f"저장해 둔 과거 종가가 {int(moved.any(axis=1).sum())}일 바뀌었습니다 "
-                             f"(액면분할이면 {_CACHE} 를 지우고 다시 받으세요)")
+                             "(액면분할이면 hub 의 stock_index/samsung 값을 지우고 다시 받으세요)")
     kept = old.loc[old.index.difference(df.index)]      # 이번 응답에 빠진 날은 저장해 둔 값을 남긴다
     if len(kept):
         df = pd.concat([df, kept]).sort_index()
-    _CACHE.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(_CACHE)
+    _hub.hub().put("stock_index", "samsung", [(f"{day:%Y-%m-%d}", column, value) for day, row in df.iterrows() for column, value in row.items()],
+                   kind="price", unit="KRW", note="c_ 보통주 005930, p_ 우선주 005935")
     return df
 
 
 def load_cached() -> pd.DataFrame:
-    return pd.read_parquet(_CACHE) if _CACHE.exists() else pd.DataFrame(columns=_COLS)
+    rows = _hub.hub().get("stock_index", "samsung")
+    if not rows:
+        return pd.DataFrame(columns=_COLS)
+    df = pd.DataFrame.from_dict(rows, orient="index").reindex(columns=_COLS)
+    df.index = pd.to_datetime(df.index)
+    return df.sort_index()
 
 
 def with_bands(df: pd.DataFrame, window_years: int) -> pd.DataFrame:

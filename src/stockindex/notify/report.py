@@ -27,6 +27,7 @@ from jinja2 import Environment, FileSystemLoader
 from stockindex.config.loader import load_indicators, load_settings
 from stockindex.core import foreign_flow
 from stockindex.core.collector import load_all_series
+from stockindex.storage import hub as _hub
 from stockindex.notify import mailer
 from stockindex.providers import krx_openapi, krx_provider
 
@@ -144,6 +145,30 @@ def _calls(path: Path) -> int:
         return 0
 
 
+def _krx_blocked(stop: str | None, log_text: str) -> bool:
+    """KRX 웹(data.krx.co.kr)이 차단됐는지. 지금 차단 중이거나, 이번 실행 로그에 차단이 찍혔으면 참."""
+    return "차단" in (stop or "") or "KRX 접속이 차단됨" in log_text or "접속 제한 감지" in log_text
+
+
+def _subject(ctx: dict) -> str:
+    status = "성공" if ctx["ok"] else "실패"
+    if ctx["krx_blocked"]:
+        status += " · KRX 차단"
+    if any("코드 점검 필요" in line for line in ctx["problems"]):
+        status += " · 코드 점검 필요"
+    return (f"[stock_index] {date.today()} 일일 수집 {status} — 알림 {len(ctx['alerts'])}건"
+            + (f", 확인 필요 {len(ctx['problems'])}줄" if ctx["problems"] else ""))
+
+
+def _safe(errors: list[str], what: str, make, default):
+    """보고서의 한 부분을 만들지 못해도 메일은 보낸다 (공용 DB hub 가 없거나 고장난 경우 등)."""
+    try:
+        return make()
+    except Exception as error:
+        errors.append(f"⚠ 보고서의 {what} 부분을 만들지 못했습니다: {type(error).__name__}: {str(error)[:200]}")
+        return default
+
+
 def build_context(log_text: str, ok: bool, elapsed: float | None) -> dict:
     settings = load_settings()
     db = settings.storage.db_path
@@ -166,22 +191,29 @@ def build_context(log_text: str, ok: bool, elapsed: float | None) -> dict:
     old_head = previous.get("head")
     commits = _git("log", "--oneline", f"{old_head}..HEAD") if old_head else _git("log", "--oneline", "-3")
     cache = _ROOT / "data" / "krx_cache"
+    errors: list[str] = []
+    indicators = _safe(errors, "지표", lambda: _indicator_rows(previous.get("series", {})), [])
+    foreign = _safe(errors, "외국인 매매 시작점", lambda: _foreign_flow(settings.screener.foreign_start_days), None)
+    krx_stop = _safe(errors, "KRX 상태", lambda: krx_provider.stop_reason()
+                     or (None if krx_openapi.available() else "Open API 사용 불가"), None)
     return {
         "ok": ok,
         "now": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "host": socket.gethostname(),
         "elapsed_min": None if elapsed is None else round(elapsed / 60, 1),
-        "indicators": _indicator_rows(previous.get("series", {})),
+        "indicators": indicators,
+        "previous_series": previous.get("series", {}),
         "alerts": [dict(r) for r in _query(
             db, "SELECT indicator, level, value FROM alert_history WHERE triggered_date = ?",
             (date.today().isoformat(),))],
         "flow": flow,
-        "foreign": _foreign_flow(settings.screener.foreign_start_days),
+        "foreign": foreign,
         "own": own,
-        "problems": _problem_lines(log_text),
-        "krx_calls": _calls(cache / "calls_today.json"),
-        "openapi_calls": _calls(cache / "openapi" / "calls_today.json"),
-        "krx_stop": krx_provider.stop_reason() or (None if krx_openapi.available() else "Open API 사용 불가"),
+        "krx_calls": _safe(errors, "KRX 호출 수", lambda: _hub.krx_web().calls_today(), 0),
+        "openapi_calls": _safe(errors, "Open API 호출 수", krx_openapi.calls_today, 0),
+        "krx_stop": krx_stop,
+        "krx_blocked": _krx_blocked(krx_stop, log_text),
+        "problems": errors + _problem_lines(log_text),       # errors 가 다 모인 뒤에
         "head": head,
         "commits": commits.splitlines()[:15],
         "dirty": [ln for ln in _git("status", "--porcelain").splitlines()][:15],
@@ -197,7 +229,8 @@ def render_html(ctx: dict) -> str:
 def _save_state(ctx: dict) -> None:
     _state_path().write_text(json.dumps({
         "head": ctx["head"],
-        "series": {r["key"]: [r["date"], r["value"]] for r in ctx["indicators"]},
+        # 지표를 읽지 못한 날에는 직전 값을 남겨 다음 보고의 "새 데이터" 비교가 이어지게 한다
+        "series": {r["key"]: [r["date"], r["value"]] for r in ctx["indicators"]} or ctx.get("previous_series", {}),
     }), encoding="utf-8")
 
 
@@ -221,11 +254,7 @@ def send_report(log_text: str, ok: bool = True, elapsed: float | None = None, se
         raise RuntimeError("SMTP 비밀번호가 없습니다 (SMTP_PASSWORD 또는 GMAIL_APP_PASSWORD)")
 
     msg = MIMEMultipart("mixed")
-    status = "성공" if ok else "실패"
-    if any("코드 점검 필요" in line for line in ctx["problems"]):
-        status += " · 코드 점검 필요"
-    msg["Subject"] = (f"[stock_index] {date.today()} 일일 수집 {status} — 알림 {len(ctx['alerts'])}건"
-                      + (f", 확인 필요 {len(ctx['problems'])}줄" if ctx["problems"] else ""))
+    msg["Subject"] = _subject(ctx)
     msg["From"] = settings.smtp.from_
     msg["To"] = ", ".join(settings.report.to)
     msg.attach(MIMEText(html, "html", "utf-8"))

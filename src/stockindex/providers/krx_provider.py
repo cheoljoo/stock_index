@@ -12,12 +12,15 @@ KRX는 자동화 수단을 통한 비정상 대량 조회가 감지되면 해당
 
 1. **호출 간격(throttle)**: 모든 네트워크 호출 사이에 최소 `KRX_MIN_INTERVAL`초(기본 1.5)
    + 0~0.5초 무작위 지연. pykrx 권고(1초)보다 보수적이다.
-2. **호출량 축소**: 종목별 시계열은 `data/krx_cache/`에 저장하고, 이미 받은 구간은 다시
+2. **호출량 축소**: 종목별 시계열은 공용 DB(market-data-hub)에 저장하고, 이미 받은 구간은 다시
    요청하지 않는다(증분 조회). 구성종목·종목명도 캐시한다. 하루 호출 상한
    `KRX_MAX_CALLS_PER_DAY`(기본 1500)을 넘으면 그날은 더 호출하지 않는다.
 3. **로그인 1회**: pykrx는 import 시점에 로그인한다. 모듈 import 때가 아니라 첫 호출 때
    지연 import해 프로세스당 1번만 로그인하며, 로그인이 실패하면(세션 None) pykrx가 호출마다
    재로그인하는 것을 막기 위해 그 프로세스에서는 더 시도하지 않는다.
+간격·상한·차단 기록은 **market-data-hub 의 공용 관문**(`market_data_hub.krx`)이 모든 프로젝트를 합쳐 관리한다
+(기록 위치: `~/market-data-hub/data/krx/`).
+
 4. **차단 감지 시 즉시 중단**: KRX가 JSON 대신 HTML 에러 페이지를 주거나 403/429를 주면
    차단으로 보고 `data/krx_block.json`에 기록한다(25시간). 이후 모든 호출은 네트워크 없이
    캐시만 돌려주고, 프로세스를 새로 띄워도 기록이 남아 있는 동안은 KRX에 접속하지 않는다.
@@ -39,6 +42,7 @@ from pathlib import Path
 import pandas as pd
 
 from stockindex.providers import krx_openapi
+from stockindex.storage import hub as _hub
 
 _ROOT = Path(__file__).resolve().parents[3]
 BLOCK_HOURS = 25
@@ -62,24 +66,12 @@ def _cache_dir() -> Path:
     return Path(os.environ.get("KRX_CACHE_DIR") or (_ROOT / "data" / "krx_cache"))
 
 
-def _block_file() -> Path:
-    return _cache_dir().parent / "krx_block.json"
-
-
-def _state_file() -> Path:
-    return _cache_dir() / "calls_today.json"
-
-
-def _min_interval() -> float:
-    return float(os.environ.get("KRX_MIN_INTERVAL", "1.5"))
-
-
-def _max_calls_per_day() -> int:
-    return int(os.environ.get("KRX_MAX_CALLS_PER_DAY", "1500"))
+def _gate():
+    """data.krx.co.kr 로 가는 모든 프로젝트의 공용 관문 (간격·하루 상한·차단 기록은 hub 가 보관)."""
+    return _hub.krx_web()
 
 
 _lock = threading.RLock()
-_last_call = 0.0
 _stop: KRXStop | None = None     # 이 프로세스에서 확정된 중단 사유(로그인 실패 등)
 _pykrx_stock = None
 
@@ -98,49 +90,24 @@ def _write_json(path: Path, obj) -> None:
     tmp.replace(path)
 
 
-def _persisted_block() -> str | None:
-    info = _read_json(_block_file(), None)
-    if not info:
-        return None
-    try:
-        until = datetime.fromisoformat(info["blocked_until"])
-    except Exception:
-        return None
-    if datetime.now() >= until:
-        return None
-    return (f"KRX 접속이 차단됨 — {until:%Y-%m-%d %H:%M}까지 호출하지 않습니다 "
-            f"({info.get('reason', '')}). 해제 확인 후 {_block_file()} 를 삭제하면 재시도합니다.")
-
-
-def _mark_blocked(reason: str) -> None:
-    until = datetime.now() + timedelta(hours=BLOCK_HOURS)
-    _write_json(_block_file(), {
-        "blocked_until": until.isoformat(timespec="seconds"),
-        "detected_at": datetime.now().isoformat(timespec="seconds"),
-        "reason": reason[:200],
-    })
-    print(f"[krx] ⛔ 접속 제한 감지 — {until:%Y-%m-%d %H:%M}까지 KRX 호출을 중단합니다: {reason[:120]}")
-
-
 def stop_reason() -> str | None:
     """지금 KRX를 호출할 수 없는 이유(없으면 None). 네트워크 호출은 하지 않는다."""
     if _stop is not None:
         return str(_stop)
-    blocked = _persisted_block()
-    if blocked:
-        return blocked
-    st = _read_json(_state_file(), {})
-    if st.get("date") == date.today().isoformat() and st.get("calls", 0) >= _max_calls_per_day():
-        return f"하루 KRX 호출 상한({_max_calls_per_day()}회)에 도달 — 내일 이어서 수집합니다."
-    return None
+    return _gate().stop_reason()
 
 
 def _check_stop() -> None:
     if _stop is not None:
         raise _stop
-    blocked = _persisted_block()
-    if blocked:
-        raise KRXBlocked(blocked)
+    gate = _gate()
+    reason = gate.stop_reason()
+    if reason and "상한" not in reason:
+        raise KRXBlocked(reason)
+
+
+def _mark_blocked(reason: str) -> None:
+    _gate().mark_blocked(f"{_hub.PROJECT}: {reason}")
 
 
 def _looks_blocked(exc: BaseException) -> bool:
@@ -161,23 +128,15 @@ def _looks_blocked(exc: BaseException) -> bool:
 
 
 def _before_call() -> None:
-    """호출 직전: 중단 여부 확인 → 일일 예산 차감 → 최소 간격 보장."""
-    global _last_call
-    with _lock:
-        _check_stop()
-        st = _read_json(_state_file(), {})
-        today = date.today().isoformat()
-        if st.get("date") != today:
-            st = {"date": today, "calls": 0}
-        if st["calls"] >= _max_calls_per_day():
-            raise KRXBudgetExceeded(
-                f"하루 KRX 호출 상한({_max_calls_per_day()}회)에 도달 — 내일 이어서 수집합니다.")
-        st["calls"] += 1
-        _write_json(_state_file(), st)
-        wait = _min_interval() + random.uniform(0, 0.5) - (time.monotonic() - _last_call)
-        if wait > 0:
-            time.sleep(wait)
-        _last_call = time.monotonic()
+    """호출 직전: 공용 관문에서 중단 여부 확인 → 일일 예산 차감 → 최소 간격 보장."""
+    _check_stop()
+    gate = _gate()
+    try:
+        gate.before_call(_hub.PROJECT)
+    except gate.KRXBudgetExceeded as e:
+        raise KRXBudgetExceeded(str(e)) from e
+    except gate.KRXStop as e:
+        raise KRXBlocked(str(e)) from e
 
 
 def _stock_api():
@@ -189,13 +148,14 @@ def _stock_api():
         if _pykrx_stock is not None:
             return _pykrx_stock
         _check_stop()
+        _gate().install(_hub.PROJECT)        # 로그인 요청부터 공용 관문을 지난다
         try:
             from pykrx import stock          # import 시점에 KRX 로그인이 일어난다
             from pykrx.website.comm import auth as _auth
         except Exception as e:
             if _looks_blocked(e):
                 _mark_blocked(f"로그인 응답이 JSON이 아님({type(e).__name__})")
-                raise KRXBlocked(_persisted_block() or "KRX 접속 차단") from e
+                raise KRXBlocked(stop_reason() or "KRX 접속 차단") from e
             raise
         if krx_authenticated() and getattr(_auth, "_auth_session", None) is None:
             # 로그인 실패(자격 증명 오류 등). 그대로 두면 pykrx가 호출마다 재로그인한다.
@@ -209,13 +169,21 @@ def _call(name: str, *args, **kwargs):
     """pykrx.stock.<name>(*args)을 throttle·예산·차단감지와 함께 호출한다."""
     fn = getattr(_stock_api(), name)
     _before_call()
+    gate = _gate()
     try:
-        return fn(*args, **kwargs)
+        with gate.counted():                  # 이 호출은 위에서 이미 셌다
+            result = fn(*args, **kwargs)
+    except gate.KRXStop as e:
+        raise KRXBlocked(str(e)) from e
     except Exception as e:
         if _looks_blocked(e):
             _mark_blocked(f"{name}: JSON이 아닌 응답/접속 거부({type(e).__name__})")
-            raise KRXBlocked(_persisted_block() or "KRX 접속 차단") from e
+            raise KRXBlocked(stop_reason() or "KRX 접속 차단") from e
         raise
+    reason = gate.stop_reason()
+    if reason and "상한" not in reason:       # pykrx 가 차단 예외를 삼키고 빈 결과를 준 경우: 저장하지 않게
+        raise KRXBlocked(reason)
+    return result
 
 
 # ── 인증 ─────────────────────────────────────────────────────────────────────
@@ -249,21 +217,71 @@ def check_krx_login() -> tuple[bool, str]:
 
 # ── 캐시 ─────────────────────────────────────────────────────────────────────
 
-def _cache_paths(kind: str, ticker: str) -> tuple[Path, Path]:
-    base = _cache_dir() / kind
-    return base / f"{ticker}.parquet", base / f"{ticker}.json"
+# 받은 시계열은 공용 DB(hub)에 둔다. 시세는 daily_bar(출처 pykrx), 나머지는 observation(출처 stock_index).
+_PREFIX = {"investor_trading": "investor", "foreign_ownership": "foreign_ownership", "shorting": "shorting", "fundamental": "fundamental"}
+_COLUMNS = {
+    "price_volume": ["시가", "고가", "저가", "종가", "거래량", "등락률"],
+    "investor_trading": ["institution", "individual", "foreign"],
+    "foreign_ownership": ["listed_shares", "foreign_shares", "foreign_ratio", "limit_shares", "limit_exhaustion"],
+    "shorting": ["short_volume", "short_volume_ratio", "short_balance_ratio"],
+    "fundamental": ["BPS", "PER", "PBR", "EPS", "DIV", "DPS"],
+}
+_RATIOS = {"등락률", "foreign_ratio", "limit_exhaustion", "short_volume_ratio", "short_balance_ratio", "PER", "PBR", "DIV"}
+
+
+def _frame(rows: dict, kind: str) -> pd.DataFrame:
+    """{날짜: {열: 값}} → pykrx 에서 받던 모양의 DataFrame."""
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame.from_dict(rows, orient="index")
+    order = [c for c in _COLUMNS[kind] if c in df.columns]
+    df = df[order + [c for c in df.columns if c not in order]].dropna(axis=1, how="all")
+    df.index = pd.DatetimeIndex(df.index, name="날짜")
+    for column in df.columns:
+        if column not in _RATIOS and df[column].notna().all() and (df[column] % 1 == 0).all():
+            df[column] = df[column].astype("int64")
+    return df.sort_index()
+
+
+def _read_frame(kind: str, ticker: str) -> pd.DataFrame:
+    db = _hub.hub()
+    if kind == "price_volume":
+        rows = {}
+        for day, o, h, low, close, volume, _, rate in db.stock_days("pykrx", ticker, "", "9999"):
+            rows[day] = dict(zip(_COLUMNS[kind], (o, h, low, close, volume, rate)))
+        return _frame(rows, kind)
+    return _frame(db.get("stock_index", f"{_PREFIX[kind]}:KR:{ticker}"), kind)
+
+
+def _write_frame(kind: str, ticker: str, df: pd.DataFrame) -> None:
+    db = _hub.hub()
+
+    def value(row, column):
+        found = row.get(column)
+        return None if found is None or pd.isna(found) else float(found)
+
+    if kind == "price_volume":
+        db.put_stock_days("pykrx", ticker, [(f"{day:%Y-%m-%d}", *(value(row, c) for c in _COLUMNS[kind][:5]), None, value(row, "등락률"))
+                                            for day, row in df.iterrows()])
+        return
+    db.put("stock_index", f"{_PREFIX[kind]}:KR:{ticker}",
+           [(f"{day:%Y-%m-%d}", str(column), v) for day, row in df.iterrows() for column, v in row.items()], kind="flow")
 
 
 def _load_cached(kind: str, ticker: str) -> tuple[pd.DataFrame, dict]:
-    pq, meta = _cache_paths(kind, ticker)
-    try:
-        df = pd.read_parquet(pq) if pq.exists() else pd.DataFrame()
-    except Exception:
-        df = pd.DataFrame()
-    m = _read_json(meta, {})
-    if df.empty or "from" not in m or "to" not in m:
+    meta = _hub.hub().coverage("stock_index", f"{kind}:{ticker}")
+    if not meta:
         return pd.DataFrame(), {}
-    return df, m
+    df = _read_frame(kind, ticker)
+    if df.empty:
+        return pd.DataFrame(), {}
+    return df, meta
+
+
+def _save_cached(kind: str, ticker: str, df: pd.DataFrame, meta: dict) -> None:
+    if not df.empty:
+        _write_frame(kind, ticker, df)
+    _hub.hub().set_coverage("stock_index", f"{kind}:{ticker}", meta["from"], meta["to"], meta.get("tail_checked"))
 
 
 def _slice(df: pd.DataFrame, start: date, end: date) -> pd.DataFrame:
@@ -312,15 +330,14 @@ def _cached_fetch(kind: str, ticker: str, start: date, end: date, fetch) -> pd.D
         new_meta.update({"from": c_from.isoformat(), "to": c_to.isoformat()})
         if not meta and end >= today:
             new_meta["tail_checked"] = today.isoformat()
-        pq, mp = _cache_paths(kind, ticker)
-        pq.parent.mkdir(parents=True, exist_ok=True)
-        if not merged.empty:
-            merged.to_parquet(pq)
-        _write_json(mp, new_meta)
     except KRXStop:
-        pass
+        return _slice(merged, start, end)
     except Exception:
         return _slice(merged if not merged.empty else cached, start, end)
+    try:
+        _save_cached(kind, ticker, merged, new_meta)
+    except Exception as error:      # 받은 값은 돌려주되, 저장 실패는 숨기지 않는다
+        print(f"[krx] ⚠️ hub 저장 실패 {kind} {ticker}: {type(error).__name__}: {error}")
     return _slice(merged, start, end)
 
 

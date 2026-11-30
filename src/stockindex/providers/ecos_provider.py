@@ -1,12 +1,10 @@
 from __future__ import annotations
-import os
 from datetime import date
-import requests
 import pandas as pd
 from tenacity import retry, stop_after_attempt, wait_fixed
-from .base import Provider
 
-ECOS_BASE = "https://ecos.bok.or.kr/api/StatisticSearch"
+from stockindex.storage import hub as _hub
+from .base import Provider
 
 
 class EcosProvider(Provider):
@@ -23,30 +21,10 @@ class EcosProvider(Provider):
 
     @retry(stop=stop_after_attempt(3), wait=wait_fixed(5))
     def fetch(self, symbol: str, start: date, end: date) -> pd.Series:
-        """월별 통계값을 조회한다. `ECOS_API_KEY` 미설정 시 제한적인 "sample" 키로 시도."""
-        api_key = os.environ.get("ECOS_API_KEY", "sample")
-        parts = symbol.split("/")
-        stat_code = parts[0]
-        item_codes = "/".join(parts[1:])
-        start_str = start.strftime("%Y%m")
-        end_str = end.strftime("%Y%m")
-        url = (
-            f"{ECOS_BASE}/{api_key}/json/kr/1/100/"
-            f"{stat_code}/M/{start_str}/{end_str}/{item_codes}"
-        )
-        resp = requests.get(url, timeout=30)
-        resp.raise_for_status()
-        data = resp.json()
-        rows = data.get("StatisticSearch", {}).get("row", [])
-        if not rows:
+        """월별 통계값. 받는 일은 hub 가 한다(`ECOS_API_KEY` 필요). 새로 받지 못하면 예외."""
+        found = _hub.request(*_hub.reference("ecos", symbol)[:2])
+        month = start.replace(day=1)
+        values = {r["date"]: r["value"] for r in found.rows if str(month) <= r["date"] <= str(end)}
+        if not values:
             return pd.Series(dtype=float, name=symbol)
-        dates, values = [], []
-        for row in rows:
-            try:
-                dt = pd.Timestamp(row["TIME"] + "01")  # YYYYMM → YYYYMM01
-                val = float(row["DATA_VALUE"])
-                dates.append(dt)
-                values.append(val)
-            except (ValueError, KeyError):
-                continue
-        return pd.Series(values, index=pd.DatetimeIndex(dates), name=symbol).sort_index()
+        return pd.Series(list(values.values()), index=pd.DatetimeIndex(list(values)), name=symbol).sort_index()

@@ -10,7 +10,7 @@ flowchart TD
     B --> C{"_load_roic(ticker):\nParquet에 저장된 값이 최근(1년 이내)인가?"}
     C -->|Yes| D["Parquet에서 즉시 로드 (yfinance 호출 없음)"]
     C -->|No/없음| E["yfinance로 재조회"]
-    E --> F["기존 Parquet과 병합 후 저장 (data/series/roic_<ticker>.parquet)"]
+    E --> F["hub 가 받아 공용 DB 에 저장 (yahoo_roic)"]
     D --> G["전체 종목 x 연도 ROIC 표"]
     F --> G
     G --> H["최근 ROIC ≥ 사용자 지정 기준(기본 20%) 종목만 필터"]
@@ -157,7 +157,7 @@ def _is_fresh(series: pd.Series) -> bool:
 def _load_roic(ticker: str) -> pd.Series:
     """한 종목의 연도별 ROIC(%)를 구한다.
 
-    먼저 로컬 Parquet(`data/series/roic_<ticker>.parquet`)에 저장된 값을 확인해,
+    먼저 공용 DB(market-data-hub)에 저장된 값을 확인해,
     최신(1년 이내)이면 yfinance를 호출하지 않고 그대로 반환한다. 저장된 값이 없거나
     오래됐을 때만 yfinance로 재조회하고, 기존 값과 병합해 다시 저장한다 — 그래야 매번
     전체 종목을 다시 받아오지 않고, 부족한(오래된) 부분만 새로 받아온다.

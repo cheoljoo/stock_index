@@ -35,6 +35,41 @@ def test_render_has_dark_and_light_theme_and_escapes():
     assert "실패" in html and "&lt;boom&gt;" in html
 
 
+def test_krx_block_is_shown_in_subject_and_title():
+    reason = "KRX 접속이 차단됨 — 2026-12-01 21:51까지 호출하지 않습니다"
+    assert report._krx_blocked(reason, "")
+    assert report._krx_blocked(None, f"[screener] ⚠️ KRX 조회 중단 — {reason}")   # 실행 중에만 차단이었던 경우
+    assert not report._krx_blocked("하루 KRX 호출 상한(1500회)에 도달", "[done]")
+    assert not report._krx_blocked("Open API 사용 불가", "")
+    ctx = dict(ok=True, now="n", host="h", elapsed_min=1.0, indicators=[], alerts=[], flow=None, own=None,
+               problems=[], krx_calls=0, openapi_calls=0, krx_stop=reason, krx_blocked=True, head="abc",
+               commits=[], dirty=[], site_url="")
+    assert "일일 수집 성공 · KRX 차단 —" in report._subject(ctx)
+    assert ">KRX 차단</span></h1>" in report.render_html(ctx)
+    assert "KRX 차단" not in report._subject({**ctx, "krx_blocked": False})
+
+
+def test_report_is_built_without_hub(monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("market-data-hub 가 필요합니다")
+
+    monkeypatch.setattr(report, "load_all_series", broken)
+    monkeypatch.setattr(report.foreign_flow, "cached_net", broken)
+    ctx = report.build_context("Traceback (most recent call last):", False, 1.0)
+    assert ctx["indicators"] == [] and ctx["foreign"] is None
+    assert "지표" in ctx["problems"][0] and "market-data-hub" in ctx["problems"][0]
+    assert "실패" in report.render_html(ctx)
+
+
+def test_monthly_indicators_compare_one_month():
+    from stockindex.config.loader import load_thresholds
+
+    _, thresholds = load_thresholds()
+    for key in ("us_fed_rate", "jp_10y_rate", "eu_10y_rate", "kr_base_rate", "us_unemployment"):
+        assert [lv.condition.window for lv in thresholds[key] if lv.condition.op == "pct_change"] in ([1, 1], [1])
+    assert [lv.condition.window for lv in thresholds["us_10y_rate"] if lv.condition.op == "pct_change"] == [30, 30]
+
+
 def test_problem_lines_name_the_indicator():
     log = """[collector] fetching gold (GC=F) via yfinance...
   -> 12 rows, latest=1.0

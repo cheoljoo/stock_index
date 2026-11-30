@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
+from stockindex.storage import hub as _hub
+
 
 def init_db(db_path: str | Path) -> None:
     """필요한 테이블(indicators, alert_history, portfolio_snapshots)을 없으면 생성한다."""
@@ -153,16 +155,11 @@ def save_portfolio_snapshot(
     snapshot_date: date,
     rows: list[dict],
 ) -> None:
-    """국부펀드 자산배분 스냅샷(자산군별 비중)을 저장한다. 동일 스냅샷은 덮어쓴다."""
-    with _connect(db_path) as conn:
-        for row in rows:
-            conn.execute(
-                """INSERT INTO portfolio_snapshots(fund_key, snapshot_date, asset_class, weight_pct, amount_bn)
-                   VALUES(?,?,?,?,?)
-                   ON CONFLICT(fund_key, snapshot_date, asset_class) DO UPDATE
-                   SET weight_pct=excluded.weight_pct, amount_bn=excluded.amount_bn""",
-                (fund_key, snapshot_date.isoformat(), row.get("asset_class"), row.get("weight_pct"), row.get("amount_bn")),
-            )
+    """국부펀드 자산배분 스냅샷(자산군별 비중)을 공용 DB(hub)에 저장한다. 동일 스냅샷은 덮어쓴다."""
+    day = snapshot_date.isoformat()
+    for row in rows:
+        _hub.hub().put("stock_index", f"portfolio:{fund_key}:{row.get('asset_class')}",
+                       [(day, field, row.get(field)) for field in ("weight_pct", "amount_bn")], kind="portfolio")
 
 
 def save_investor_flow_screen(
@@ -306,9 +303,11 @@ def get_latest_investor_flow_screen(db_path: str | Path) -> list[dict]:
 
 def get_portfolio_history(db_path: str | Path, fund_key: str) -> list[dict]:
     """특정 펀드(fund_key)의 스냅샷 이력을 날짜순으로 반환한다."""
-    with _connect(db_path) as conn:
-        rows = conn.execute(
-            "SELECT * FROM portfolio_snapshots WHERE fund_key=? ORDER BY snapshot_date",
-            (fund_key,),
-        ).fetchall()
-    return [dict(r) for r in rows]
+    db, prefix, rows = _hub.hub(), f"portfolio:{fund_key}:", []
+    for key in db.keys("stock_index"):
+        if not key.startswith(prefix):
+            continue
+        for day, values in db.get("stock_index", key).items():
+            rows.append({"fund_key": fund_key, "snapshot_date": day, "asset_class": key[len(prefix):],
+                         "weight_pct": values.get("weight_pct"), "amount_bn": values.get("amount_bn")})
+    return sorted(rows, key=lambda r: (r["snapshot_date"], r["asset_class"]))

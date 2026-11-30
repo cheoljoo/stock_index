@@ -2,6 +2,39 @@
 
 주식 투자에 필요한 다양한 지표를 매일 자동 수집하고, 수치와 그래프로 보여주는 오픈소스 대시보드.
 
+## 데이터 저장소: market-data-hub
+
+주식 관련 수치는 이 저장소가 아니라 **공용 DB `~/market-data-hub/data/hub.db`** 에 있습니다. 실행하려면 [market-data-hub](https://github.com/cheoljoo/market-data-hub)(비공개)를 `~/market-data-hub` 에 clone 해야 합니다 (다른 위치면 `MARKET_DATA_HUB_DIR`).
+
+| 자료 | 받는 곳 | 저장 (hub 의 source) |
+|---|---|---|
+| 야후 지수·환율·선물, 주식·ETF | **hub** | `yahoo_index`, `yahoo` |
+| FRED, 한국은행 ECOS | **hub** (`ECOS_API_KEY` 필요, FRED 는 키 불필요) | `fred`, `ecos` |
+| ROIC, EPS 추정치, 삼성 전 기간 시세·배당 | **hub** | `yahoo_roic`, `yahoo_eps`, `yahoo_history` |
+| KRX Open API 전종목 일별 시세·종목명 | **hub** (`KRX_OPENAPI_KEY` 필요, 호출 간격·하루 상한 포함) | `krx_openapi` |
+| CoinGecko 코인 가격 | **hub** | `coingecko` |
+| pykrx 로 받는 KRX 수급·지분율·공매도·PER·시세 | 이 저장소 (모든 요청이 hub 의 KRX 공용 관문을 지남) | `stock_index`, `pykrx` |
+| 국민연금 자산배분 | 이 저장소 (매 수집마다 새로 받음) | `stock_index` |
+
+hub 를 거치지 않고 직접 접속하는 것: 국민연금(기금운용본부·공공데이터포털), ROIC 화면의 S&P500 목록(Wikipedia), pykrx 가 수정주가를 네이버 금융에서 받는 경우.
+
+**이미 받은 값이 있을 때**
+
+| 자료 | 다시 받는 기준 |
+|---|---|
+| KRX Open API 일별 시세 / 종목명 | 저장된 날짜는 다시 받지 않음 / 7일 |
+| KRX 웹 (pykrx) | 없는 구간만 받음 (오늘 값은 하루 한 번 다시 확인) |
+| 야후 지수·환율, FRED, ECOS, CoinGecko | 1시간 안에 받았으면 받지 않음, 지나면 다시 받음 |
+| 미국 종목 시세 / EPS / ROIC | 30분 / 12시간 / 7일 |
+| 국민연금 | 항상 새로 받음 (검사를 통과한 값만 저장) |
+
+- 코드는 `src/stockindex/storage/hub.py` 를 통해서만 hub 에 접근합니다. hub 가 받는 지표는 사본을 따로 저장하지 않습니다.
+- 알림 이력·스크리너 결과·지표 목록은 지금처럼 `data/meta.db` 에 있습니다.
+- KRX 웹의 차단 기록·호출 횟수는 `~/market-data-hub/data/krx/` 에 있고 hub 를 쓰는 모든 프로젝트가 함께 씁니다. 종목명(pykrx)·KOSPI200 목록 캐시만 `data/krx_cache/` 에 있습니다.
+- `data/series/`, `data/krx_cache/*.parquet`, `data/krx_cache/openapi/`, `data/samsung/` 는 더 이상 읽거나 쓰지 않습니다.
+- hub 를 읽지 못해도 일일 결과 메일은 나갑니다("실패"와 원인 줄, 로그 첨부).
+- 테스트는 임시 DB 를 씁니다 (`tests/conftest.py`).
+
 ## 기능
 
 - **Config 기반 지표 관리**: `config/indicators.yaml`에서 지표 이름 + on/off + provider 설정
@@ -40,34 +73,40 @@
 
 ## 아키텍처
 
-전체 흐름은 **"매일 수집(cron)"**과 **"대시보드는 저장된 결과만 읽음"**으로 완전히 분리되어 있습니다.
-단, 데드캣·상승추세 분석 두 페이지만 예외로 KRX를 실시간 조회합니다.
+전체 흐름은 **"매일 수집(cron)"**과 **"대시보드"**로 나뉩니다. 지표 화면은 저장된 값만 읽고,
+데드캣·상승추세처럼 종목을 직접 고르는 화면은 열 때 부족한 구간만 받아옵니다.
 
 ```mermaid
 flowchart LR
     subgraph Daily["매일 04:00 (cron)"]
         RD["scripts/run_daily.py"] --> COL["collector.collect_all()"]
         COL -->|각 지표| PROV["Provider (yfinance/fred/ecos/coingecko/portfolio)"]
-        COL --> PARQ[("Parquet: data/series/*.parquet")]
         RD --> ALERT["alerts.run_alerts() — thresholds.yaml 평가"]
-        ALERT -->|신규 도달만| MAIL["notify.mailer.send_alert()"]
-        MAIL --> INBOX(["수신자 메일함"])
+        RD --> SCREEN["스크리너·외국인 매매·삼성 분석"]
         RD --> SQLITE[("SQLite: data/meta.db")]
+        RD --> MAIL["결과 메일 1통"]
     end
 
-    subgraph Live["대시보드 접속 시마다"]
-        APP["dashboard/app.py"] -->|"📊 주식 지표"| READ["collector.load_all_series() — Parquet만 읽음"]
-        APP -->|"🐈‍⬛/📈 데드캣·상승추세"| KRX["pykrx 실시간 조회 (KRX 로그인)"]
+    HUB[("market-data-hub: hub.db")]
+    PROV -->|"요청 (hub 가 받음)"| HUB
+    SCREEN -->|"pykrx — hub 관문 통과, hub 에 저장"| HUB
+    MAIL --> INBOX(["수신자 메일함"])
+
+    subgraph Live["대시보드"]
+        APP["dashboard/app.py"] -->|"📊 주식 지표"| READ["collector.load_all_series() — 저장분만 읽음"]
+        APP -->|"종목 분석 화면"| LIVE["부족한 구간만 조회"]
     end
 
-    PARQ --> READ
+    HUB --> READ
     SQLITE --> READ
+    LIVE --> HUB
 ```
 
 ## 대시보드 페이지 구조
 
-사이드바 최상위 메뉴는 3개 페이지로 완전히 분리되어 있습니다. "📊 주식 지표"만 조회 기간·정규화
-컨트롤을 공유하고, 나머지 두 페이지는 각자 종목·기간을 직접 선택합니다.
+사이드바 메뉴는 9개 페이지입니다: 📊 주식 지표, 🐈‍⬛ 데드캣 바운스 분석, 📈 상승 추세 전환 분석, 🔬 반도체 산업 분석,
+🏆 ROIC 분석, 💵 미국 물가·환율, 🦅 외국인·기관 수급 스크리너, 🌏 외국인 매매 시작점, ⚖️ 삼성_본주.우선주_분석.
+"📊 주식 지표"만 조회 기간·정규화 컨트롤을 씁니다. 아래는 그중 처음 세 페이지의 구조입니다.
 
 ```mermaid
 flowchart TD
@@ -107,6 +146,7 @@ git clone https://github.com/your-id/stock-index.git
 cd stock-index
 uv venv .venv && source .venv/bin/activate
 uv pip install -e ".[dev]"
+git clone https://github.com/cheoljoo/market-data-hub.git ~/market-data-hub   # 공용 DB (비공개 저장소)
 cp .env.example .env   # API 키 설정
 ```
 
@@ -114,10 +154,10 @@ cp .env.example .env   # API 키 설정
 
 | 서비스 | 용도 | 발급처 |
 |---|---|---|
-| FRED | 미국 금리·거시지표 | https://fred.stlouisfed.org/docs/api/api_key.html |
+| FRED | 미국 금리·거시지표 | 키 불필요 (hub 가 공개 CSV 로 받음) |
 | 한국은행 ECOS | 한국 금리·거시지표 | https://ecos.bok.or.kr/api/ |
 | SMTP | 임계치 알림 메일 | Gmail 앱 비밀번호 등 |
-| CoinGecko | 코인 가격 | 무료 (키 없음, 365일 이내 데이터) |
+| CoinGecko | 코인 가격 | 무료 (키 없음, 최근 364일) |
 | yfinance | 주가·ETF·환율·원자재 | 무료 (키 없음) |
 | KRX (data.krx.co.kr) | 공매도·투자자별 수급 (데드캣·상승추세 분석) | 무료 회원가입 필요 (`KRX_ID`, `KRX_PW`). 미설정 시 주가·거래량 분석만 제공 |
 | KRX Open API | 공식 경로 (전종목 일별 시세 등) | https://openapi.krx.co.kr 에서 신청 (`KRX_OPENAPI_KEY`) |
@@ -125,6 +165,13 @@ cp .env.example .env   # API 키 설정
 ### 일일 결과 메일
 
 `run_daily.py`는 실행이 끝나면(실패해도) `config/settings.yaml`의 `report.to`로 HTML 요약 메일을 보내고 이번 실행 로그를 첨부합니다. 지표 등락, 스크리너의 신규·이탈 종목, 오늘 알림, 커밋 변경을 담으며 다크/라이트 테마를 따릅니다. **메일은 이 한 통만 보냅니다** — 임계치 알림·수급 스크리너 개별 메일은 `report.enabled: false`(또는 `report.to` 비움)일 때만 나갑니다. `.env`의 비밀값은 `***`로 가립니다.
+
+제목의 "성공/실패" 뒤에 상황이 덧붙습니다.
+
+| 표시 | 뜻 |
+|---|---|
+| **KRX 차단** | KRX 웹(data.krx.co.kr)이 차단되어 수급·지분율 스크리너 등이 갱신되지 않음 (본문 제목에도 표시) |
+| **코드 점검 필요** | 국민연금 자료의 형식이나 값이 이상해 저장하지 않음 |
 
 ```bash
 python scripts/run_daily.py --report-only            # 수집 없이 마지막 실행 결과를 다시 보내기
@@ -173,16 +220,19 @@ python scripts/check_nps.py --accept   # 바뀐 값이 맞다고 확인한 뒤 �
 | 투자자별 수급, 외국인 지분율, 공매도 | pykrx (`KRX_ID`/`KRX_PW`, 없으면 해당 기능만 비활성) |
 | PER/EPS, KOSPI200 구성종목 | pykrx |
 
-Open API는 "유가증권 일별매매정보"와 "유가증권 종목기본정보" 서비스의 이용 승인이 필요합니다. `run_daily.py`가 최근 400일 시세를 `data/krx_cache/openapi/`에 미리 받아 두며, 첫 실행은 약 8~10분 걸립니다.
+Open API는 "유가증권 일별매매정보"와 "유가증권 종목기본정보" 서비스의 이용 승인이 필요합니다. 받기·저장·호출 제한은 hub(`market_data_hub.krx_openapi`)가 합니다. `run_daily.py`가 최근 400일 시세를 hub 에 미리 받아 두며(저장된 날짜는 건너뜀), 빈 DB 에서 처음 실행하면 몇 분 걸립니다. KRX 웹이 차단돼도 Open API 는 따로 동작합니다.
 
 ### KRX 호출 안전장치 (pykrx 경로)
 
-KRX는 자동화 수단의 비정상 대량 조회를 감지하면 해당 IP를 1일간 차단합니다(이용약관 제10조 제2호). 구체적인 횟수 기준은 공개되어 있지 않아 `providers/krx_provider.py`가 모든 호출에 다음을 적용합니다.
+KRX는 자동화 수단의 비정상 대량 조회를 감지하면 해당 IP를 1일간 차단합니다(이용약관 제10조 제2호). 구체적인 횟수 기준은 공개되어 있지 않습니다. data.krx.co.kr 로 가는 요청은 hub 의 공용 관문(`market_data_hub.krx`)을 지나며, 간격·상한·차단을 **모든 프로젝트가 합쳐서** 지킵니다.
 
 - **호출 간격**: 호출 사이 최소 1.5초 + 0~0.5초 무작위 지연 (`KRX_MIN_INTERVAL`)
-- **증분 캐시**: 종목별 시계열을 `data/krx_cache/`에 저장하고 없는 구간만 요청, 하루 호출 상한 1500회 (`KRX_MAX_CALLS_PER_DAY`)
+- **하루 상한**: 모든 프로젝트 합계 1500회 (`KRX_MAX_CALLS_PER_DAY`)
+- **증분 캐시**: 종목별 시계열을 hub.db 에 저장하고 없는 구간만 요청
 - **로그인 1회**: pykrx를 첫 호출 때 지연 import — 프로세스당 로그인 1번, 실패 시 재시도 안 함
-- **차단 감지 시 중단**: JSON이 아닌 응답/403/429를 받으면 `data/krx_block.json`에 기록하고 25시간 동안 KRX에 접속하지 않고 캐시만 사용 (해제가 확실하면 그 파일 삭제)
+- **차단 감지 시 중단**: HTML 에러 페이지나 403/429를 받으면 `~/market-data-hub/data/krx/block.json`에 기록하고 25시간 동안 어느 프로젝트도 KRX 웹에 접속하지 않고 저장분만 사용
+
+차단 중에는 다른 프로젝트 때문에 생긴 차단이라도 이 프로젝트의 KRX 웹 조회가 멈춥니다. 차단 파일은 KRX 쪽 해제가 확실할 때만 지우세요 — 계속 요청하면 차단이 길어질 수 있습니다.
 
 `KRX_ID`/`KRX_PW`가 설정은 되어 있지만 값이 틀린 경우, `krx_provider.check_krx_login()`이
 실제 로그인을 시도해 성공 여부를 확인합니다. 로그인 실패 시 두 분석 페이지 상단에
@@ -363,6 +413,7 @@ class MyProvider(Provider):
 | [FRED (Federal Reserve)](https://fred.stlouisfed.org) | 미국 금리·거시지표 | Public domain, FRED ToS 준수 |
 | [한국은행 ECOS](https://ecos.bok.or.kr/api/) | 한국 금리·거시지표 | 공공데이터 이용허락 |
 | [CoinGecko](https://www.coingecko.com/en/api) | 코인 가격 | CoinGecko ToS 준수 |
+| [KRX Open API](https://openapi.krx.co.kr) | 유가증권 일별 시세·종목명 | KRX 이용약관 준수, 인증키·서비스 승인 필요 |
 | [국민연금 기금운용본부](https://fund.nps.or.kr) · [공공데이터포털](https://www.data.go.kr/data/15106894/fileData.do) | 포트폴리오(자산배분 비중) | 인증키 불필요. 월말 값은 잠정치 |
 | [KRX 정보데이터시스템](https://data.krx.co.kr) ([pykrx](https://github.com/sharebook-kr/pykrx)) | 공매도·투자자별 수급 (데드캣·상승추세 분석) | KRX 이용약관 준수, 무료 회원 로그인 필요 |
 
