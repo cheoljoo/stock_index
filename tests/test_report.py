@@ -11,6 +11,14 @@ def test_mask_secrets(monkeypatch):
     assert out == "id=*** pw=*** port=2222"
 
 
+def test_pwd_variables_are_not_secrets(monkeypatch):
+    # cron 에서는 OLDPWD 가 홈 폴더라, PW 가 이름에 들었다고 가리면 메일의 경로가 ***로 바뀐다
+    monkeypatch.setenv("OLDPWD", "/home/someone")
+    monkeypatch.setenv("PWD", "/home/someone/project")
+    monkeypatch.setenv("KRX_PW", "s3cret-value")
+    assert report.mask_secrets("/home/someone/project s3cret-value") == "/home/someone/project ***"
+
+
 def test_screen_diff_added_removed(tmp_path):
     db = str(tmp_path / "m.db")
     _db.init_db(db)

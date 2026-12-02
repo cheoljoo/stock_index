@@ -33,9 +33,11 @@ from stockindex.providers import krx_openapi, krx_provider
 
 _ROOT = Path(__file__).resolve().parents[3]
 _TMPL_DIR = Path(__file__).parent / "templates"
-_SECRET_NAME = re.compile(r"PASS|PW|KEY|TOKEN|SECRET|_ID$|USERNAME|SENDER")
+# PW 는 이름의 한 토큰일 때만 (KRX_PW). PWD·OLDPWD(cron 에서는 홈 폴더)까지 가리면 경로가 가려진다.
+_PW = r"(?:^|_)PW(?:_|$)"
+_SECRET_NAME = re.compile(rf"PASS|{_PW}|KEY|TOKEN|SECRET|_ID$|USERNAME|SENDER")
 # "실행 환경" 칸에서는 계정 이름은 보여 주고(요청한 항목이다) 비밀번호·키·토큰만 가린다.
-_CREDENTIAL_NAME = re.compile(r"PASS|PW|KEY|TOKEN|SECRET")
+_CREDENTIAL_NAME = re.compile(rf"PASS|{_PW}|KEY|TOKEN|SECRET")
 _ENV_CARD = re.compile(r"(<!--env-->.*?<!--/env-->)", re.S)
 _PROBLEM = re.compile(r"⚠|⛔|Traceback|Error|ERROR|실패|FAIL|empty \(no data|not set")
 
