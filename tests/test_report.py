@@ -19,6 +19,18 @@ def test_pwd_variables_are_not_secrets(monkeypatch):
     assert report.mask_secrets("/home/someone/project s3cret-value") == "/home/someone/project ***"
 
 
+def test_home_link_follows_the_dashboard_server(monkeypatch):
+    from stockindex.config.loader import load_settings
+
+    monkeypatch.delenv("STOCK_INDEX_HOME_URL", raising=False)
+    monkeypatch.setenv("STOCK_INDEX_SITE_URL", "http://example.test:8080/stock_index/")
+    assert load_settings().home_url == "http://example.test:8080/"
+    monkeypatch.setenv("STOCK_INDEX_SITE_URL", "http://localhost:8501")      # 대시보드만 있는 주소
+    assert load_settings().home_url == ""
+    monkeypatch.setenv("STOCK_INDEX_HOME_URL", "http://home.test/")
+    assert load_settings().home_url == "http://home.test/"
+
+
 def test_screen_diff_added_removed(tmp_path):
     db = str(tmp_path / "m.db")
     _db.init_db(db)

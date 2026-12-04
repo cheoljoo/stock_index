@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 import os
+from urllib.parse import urlsplit
 from pathlib import Path
 import yaml
 from .schema import (
@@ -23,12 +24,20 @@ def load_settings(path: Path | None = None) -> Settings:
     """`settings.yaml` (SMTP, 저장 경로, 수집 주기 등 전역 설정)을 로드한다.
 
     메일의 대시보드 링크는 서버마다 다르므로 환경변수 `STOCK_INDEX_SITE_URL`이 있으면 `site_url` 대신 쓴다.
+    홈 링크는 `STOCK_INDEX_HOME_URL`, 없으면 대시보드가 하위 경로(`/stock_index/`)에 있을 때 그 서버의 첫 화면이다.
     """
     p = path or (_BASE / "settings.yaml")
     raw = _load_yaml(p)
     if os.environ.get("STOCK_INDEX_SITE_URL"):
         raw["site_url"] = os.environ["STOCK_INDEX_SITE_URL"]
-    return Settings.model_validate(raw)
+    if os.environ.get("STOCK_INDEX_HOME_URL"):
+        raw["home_url"] = os.environ["STOCK_INDEX_HOME_URL"]
+    settings = Settings.model_validate(raw)
+    if not settings.home_url:
+        url = urlsplit(settings.site_url)
+        if url.netloc and url.path.strip("/"):
+            settings.home_url = f"{url.scheme}://{url.netloc}/"
+    return settings
 
 
 def load_indicators(path: Path | None = None) -> dict[str, IndicatorConfig]:

@@ -98,6 +98,7 @@ class ReportConfig(BaseModel):
 
 class Settings(BaseModel):
     site_url: str = "http://localhost:8501"
+    home_url: str = ""      # 홈페이지 주소. 비우면 site_url 의 서버 첫 화면 (loader 참고)
     storage: StorageConfig = StorageConfig()
     smtp: SmtpConfig = SmtpConfig()
     schedule: ScheduleConfig = ScheduleConfig()

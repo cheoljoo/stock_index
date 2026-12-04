@@ -225,6 +225,7 @@ def build_context(log_text: str, ok: bool, elapsed: float | None) -> dict:
         "commits": commits.splitlines()[:15],
         "dirty": [ln for ln in _git("status", "--porcelain").splitlines()][:15],
         "site_url": settings.site_url,
+        "home_url": settings.home_url,
         "environment": environment,
     }
 
